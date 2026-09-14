@@ -80,14 +80,17 @@ export default function StormsList({
           }
         }
 
-        // Current (ongoing) storm: check most recent reading. Replace any
-        // bucketed entry that matches by start time so we don't double-count
-        // the active storm.
+        // Current (ongoing) storm: a storm is only "ongoing" if the very
+        // latest reading says so. Filtering on non-null current_start_at
+        // before ordering (the old approach) finds the last time it was
+        // EVER true instead of whether it's true NOW — once a storm ends,
+        // current_start_at goes back to null on every later reading, but
+        // that stale non-null row is still "most recent among non-null
+        // ones" and gets reported as ongoing forever.
         const { data: current } = await supabase
           .from('weather_readings')
           .select('rain_storm_current_start_at, rain_storm_current_in, observed_at')
           .eq('station_id', stationId)
-          .not('rain_storm_current_start_at', 'is', null)
           .order('observed_at', { ascending: false })
           .limit(1)
           .maybeSingle();
