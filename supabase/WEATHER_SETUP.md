@@ -26,17 +26,19 @@ Open the Supabase SQL Editor for project `qjjfrblhnvfmrlpujbzx` and paste the fu
 
 ### 2. Deploy the Edge Function
 
+In the Supabase dashboard, open **Edge Functions → Secrets** for this project.
+Set `WEATHERLINK_API_KEY` to the WeatherLink v2 API key and `WEATHERLINK_API_SECRET` to its API secret.
+Save the values directly in Supabase and keep them out of Git.
+
+If a WeatherLink secret is exposed, regenerate it from the [WeatherLink account page](https://www.weatherlink.com/account) and update the existing Supabase secret.
+WeatherLink immediately invalidates the old secret. The API key stays the same, and deployed functions pick up the replacement without a redeploy.
+
 ```bash
 # one-time: log in to Supabase
 npx supabase@latest login
 
 # from the 05_game_platform directory:
 npx supabase@latest link --project-ref qjjfrblhnvfmrlpujbzx
-
-# set WeatherLink credentials as function secrets
-npx supabase@latest secrets set \
-  WEATHERLINK_API_KEY=xkpzqrlphw06ocjtdhxo1le5exhiisym \
-  WEATHERLINK_API_SECRET=oesspr6ggyzmhuolq6webrcriox2rr7v
 
 # deploy the function
 npx supabase@latest functions deploy ingest-weather
