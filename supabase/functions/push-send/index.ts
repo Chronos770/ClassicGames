@@ -19,7 +19,8 @@
 //                          (optional — if absent, FCM rows just get logged as errors,
 //                           Web Push subscribers still get notified)
 //
-// Request body:
+// User sessions may request only a fixed test message to their own devices.
+// The scheduled worker uses the service credential for the request body below.
 //   { user_ids?: string[],          // if omitted, broadcasts to all subscribers
 //     alert_kind: string,           // e.g. 'rain_incoming', 'daily_forecast'
 //     alert_key: string,            // idempotency key — won't double-send same key per user
@@ -38,7 +39,7 @@ import { GoogleAuth } from 'npm:google-auth-library@9.14.2';
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
 interface PushPayload {
@@ -211,10 +212,34 @@ function fcmTokenFromEndpoint(endpoint: string): string {
   return endpoint.slice('fcm:'.length);
 }
 
+function allowedWebPushHost(endpoint: string): string | null {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) {
+      return null;
+    }
+
+    const host = url.hostname;
+    return host === 'fcm.googleapis.com' ||
+      host === 'updates.push.services.mozilla.com' ||
+      host.endsWith('.push.apple.com') ||
+      host.endsWith('.notify.windows.com')
+      ? host
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function jsonError(message: string, status: number) {
+  return Response.json({ error: message }, { status, headers: corsHeaders });
+}
+
 // ── Handler ──────────────────────────────────────────────────────────
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+  if (req.method !== 'POST') return jsonError('Method not allowed', 405);
 
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
@@ -230,17 +255,49 @@ Deno.serve(async (req) => {
       );
     }
 
-    webpush.setVapidDetails(vapidSubject, vapidPub, vapidPriv);
+    const token = req.headers.get('Authorization')?.match(/^Bearer +([^\s]+)$/i)?.[1];
+    if (!token) return jsonError('Authentication required', 401);
 
     const supabase = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
-
-    const payload = (await req.json()) as PushPayload;
-    if (!payload?.alert_kind || !payload?.alert_key || !payload?.title) {
-      return new Response(
-        JSON.stringify({ error: 'alert_kind, alert_key, and title are required' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
-      );
+    const isService = token === serviceKey;
+    let callerId: string | null = null;
+    if (!isService) {
+      const { data, error } = await supabase.auth.getUser(token);
+      if (error || !data.user) return jsonError('Authentication required', 401);
+      callerId = data.user.id;
     }
+
+    const submitted = await req.json().catch(() => null);
+    if (!submitted || typeof submitted !== 'object' || Array.isArray(submitted)) {
+      return jsonError('A JSON object is required', 400);
+    }
+
+    let payload: PushPayload;
+    if (callerId) {
+      if (submitted.alert_kind !== 'test') return jsonError('Only test notifications are allowed', 403);
+      payload = {
+        user_ids: [callerId],
+        alert_kind: 'test',
+        alert_key: `self-test-${Math.floor(Date.now() / 60_000)}`,
+        title: 'Test notification',
+        body: 'Walnut Farms Weather notifications are working.',
+        url: '/weather',
+        tag: 'test',
+        bypass_quiet_hours: true,
+      };
+    } else {
+      if (typeof submitted.alert_kind !== 'string' || !Object.hasOwn(PREF_COL, submitted.alert_kind) ||
+          typeof submitted.alert_key !== 'string' || !submitted.alert_key ||
+          typeof submitted.title !== 'string' || !submitted.title ||
+          typeof submitted.body !== 'string' ||
+          (submitted.user_ids !== undefined &&
+            (!Array.isArray(submitted.user_ids) || submitted.user_ids.some((id: unknown) => typeof id !== 'string')))) {
+        return jsonError('Invalid scheduled notification', 400);
+      }
+      payload = submitted as PushPayload;
+    }
+
+    webpush.setVapidDetails(vapidSubject, vapidPub, vapidPriv);
 
     const prefCol = PREF_COL[payload.alert_kind];
 
@@ -306,21 +363,38 @@ Deno.serve(async (req) => {
     const finalIds = sendIds.filter((id) => !alreadySentSet.has(id));
 
     if (finalIds.length === 0) {
+      if (callerId) return jsonError('A test notification was already requested this minute', 429);
       return new Response(
         JSON.stringify({ sent: 0, skipped, removed: 0, reason: 'all already sent' }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
       );
     }
 
-    const { data: subs } = await supabase
+    const { data: subs, error: subsError } = await supabase
       .from('weather_push_subscriptions')
       .select('*')
       .in('user_id', finalIds);
+    if (subsError) throw subsError;
+
+    // Reserve the test before contacting a push provider so concurrent requests
+    // for the same account cannot all send during the same minute.
+    if (callerId && subs?.length) {
+      const { data: reservation, error: reserveError } = await supabase
+        .from('weather_push_log')
+        .upsert({
+          user_id: callerId,
+          alert_kind: payload.alert_kind,
+          alert_key: payload.alert_key,
+        }, { onConflict: 'user_id,alert_kind,alert_key', ignoreDuplicates: true })
+        .select('id');
+      if (reserveError) throw reserveError;
+      if (!reservation?.length) return jsonError('A test notification was already requested this minute', 429);
+    }
 
     const notif = {
       title: payload.title,
       body: payload.body,
-      url: payload.url || '/weather',
+      url: '/weather',
       tag: payload.tag || payload.alert_kind,
       kind: payload.alert_kind,
     };
@@ -367,7 +441,7 @@ Deno.serve(async (req) => {
         } else {
           errors.push({
             statusCode: r.status,
-            body: r.body,
+            body: `FCM delivery failed (HTTP ${r.status})`,
             endpointHost: 'fcm',
             transport: 'fcm',
           });
@@ -386,7 +460,20 @@ Deno.serve(async (req) => {
         continue;
       }
 
-      // Web Push transport (original path)
+      const endpointHost = allowedWebPushHost(sub.endpoint);
+      if (!endpointHost) {
+        if (sub.endpoint === 'https://permanently-removed.invalid/') {
+          await supabase.from('weather_push_subscriptions').delete().eq('id', sub.id);
+          removed++;
+        }
+        errors.push({
+          statusCode: 0,
+          body: 'Unsupported web push endpoint',
+          endpointHost: '',
+          transport: 'webpush',
+        });
+        continue;
+      }
       try {
         await webpush.sendNotification(
           {
@@ -403,27 +490,20 @@ Deno.serve(async (req) => {
           .eq('id', sub.id);
       } catch (err: any) {
         const status = err?.statusCode ?? 0;
-        let endpointHost = '';
-        try {
-          endpointHost = new URL(sub.endpoint).host;
-        } catch {
-          /* ignore */
-        }
         errors.push({
           statusCode: status,
-          body: String(err?.body ?? err?.message ?? err).slice(0, 400),
+          body: status ? `Web push delivery failed (HTTP ${status})` : 'Web push delivery failed',
           endpointHost,
           transport: 'webpush',
         });
-        const isDeadHost = endpointHost === 'permanently-removed.invalid';
-        if (status === 404 || status === 410 || isDeadHost) {
+        if (status === 404 || status === 410) {
           await supabase.from('weather_push_subscriptions').delete().eq('id', sub.id);
           removed++;
         }
       }
     }
 
-    if (sentToUsers.size > 0) {
+    if (!callerId && sentToUsers.size > 0) {
       const logRows = [...sentToUsers].map((uid) => ({
         user_id: uid,
         alert_kind: payload.alert_kind,
@@ -452,12 +532,7 @@ Deno.serve(async (req) => {
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
     );
   } catch (err) {
-    return new Response(
-      JSON.stringify({
-        error: String(err),
-        stack: err instanceof Error ? err.stack : null,
-      }),
-      { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
-    );
+    console.error('push-send failed', err instanceof Error ? err.name : 'database or transport error');
+    return jsonError('Unable to send notifications', 500);
   }
 });

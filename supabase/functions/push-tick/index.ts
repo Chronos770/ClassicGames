@@ -24,7 +24,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
 const NWS_FORECAST_HOURLY = (lat: number, lon: number) =>
@@ -69,11 +69,18 @@ async function callPushSend(supabaseUrl: string, serviceKey: string, payload: an
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+  if (req.method !== 'POST') {
+    return Response.json({ error: 'Method not allowed' }, { status: 405 });
+  }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   if (!supabaseUrl || !serviceKey) {
     return new Response(JSON.stringify({ error: 'env missing' }), { status: 500 });
+  }
+  const token = req.headers.get('Authorization')?.match(/^Bearer +([^\s]+)$/i)?.[1];
+  if (token !== serviceKey) {
+    return Response.json({ error: 'Service authentication required' }, { status: 401 });
   }
   const supabase = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
 

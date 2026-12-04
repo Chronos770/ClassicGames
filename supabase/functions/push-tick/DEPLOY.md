@@ -12,18 +12,17 @@ push-send for matched users. Should run every 15 minutes via pg_cron.
 ## Deploy
 
 ### Supabase MCP / Dashboard / CLI
-Same pattern as the other proxies. Name exactly: `push-tick`. `verify_jwt: false`.
+Deploy after the updated `push-send`. The handler requires the project service-role bearer on each call.
 No env vars needed beyond the auto-provided `SUPABASE_URL` /
 `SUPABASE_SERVICE_ROLE_KEY`.
 
 ```sh
-supabase functions deploy push-tick --project-ref <ref>
+supabase functions deploy push-tick --project-ref <ref> --no-verify-jwt
 ```
 
 ## Schedule with pg_cron
 
-Run this SQL once in the SQL Editor (replace the placeholders with your
-project values):
+For an existing schedule, confirm it supplies the current service-role bearer. Run this SQL only when creating the schedule.
 
 ```sql
 -- Enable pg_net + pg_cron if not already enabled

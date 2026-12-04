@@ -49,20 +49,17 @@ The public key needs the `VITE_` prefix so it's bundled with the client.
 
 ## Deploy
 
-### Dashboard (recommended for first deploy)
-1. Edge Functions → "Deploy a new function"
-2. Name: `push-send`
-3. Paste the entire contents of `supabase/functions/push-send/index.ts`
-4. **Verify JWT: OFF** (matches the other proxies; the function does its own auth via service role for upserts)
-5. Deploy
+Deploy this function before deploying the updated `push-tick`. It accepts the
+project service-role bearer for scheduled sends and validates Auth sessions
+for test sends. A test always uses a fixed message and the session owner's
+devices, with at most one attempt per UTC minute when devices are registered.
 
-### Supabase MCP
-Use the deploy tool with name `push-send`, source from this file, `verify_jwt: false`.
-
-### CLI
 ```sh
-supabase functions deploy push-send --project-ref <ref>
+supabase functions deploy push-send --project-ref <ref> --no-verify-jwt
 ```
+
+If deploying through the Dashboard, use the complete updated function source.
+With gateway Verify JWT disabled, the handler's bearer verification is required.
 
 ## Verify
 
