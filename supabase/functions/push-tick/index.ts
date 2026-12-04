@@ -79,7 +79,9 @@ Deno.serve(async (req) => {
     return new Response(JSON.stringify({ error: 'env missing' }), { status: 500 });
   }
   const token = req.headers.get('Authorization')?.match(/^Bearer +([^\s]+)$/i)?.[1];
-  if (token !== serviceKey) {
+  const cronSecret = Deno.env.get('WEATHER_PUSH_CRON_SECRET');
+  const isCron = !!cronSecret && req.headers.get('X-Push-Cron-Secret') === cronSecret;
+  if (token !== serviceKey && !isCron) {
     return Response.json({ error: 'Service authentication required' }, { status: 401 });
   }
   const supabase = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
