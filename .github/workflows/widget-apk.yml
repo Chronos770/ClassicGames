@@ -41,6 +41,8 @@ permissions:
 
 jobs:
   build:
+    # Release publishing is paused until both signing identities are replaced.
+    if: ${{ false }}
     runs-on: ubuntu-latest
 
     steps:
